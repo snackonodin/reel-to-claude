@@ -175,7 +175,7 @@ class Bot:
 
     def housekeeping(self) -> None:
         now = time.time()
-        if now - float(self.store.get("token_refreshed", "0")) > 7 * 86400:
+        if not self.api.unified and now - float(self.store.get("token_refreshed", "0")) > 7 * 86400:
             try:
                 self.api.token = self.api.refresh()
                 set_value("IG_TOKEN", self.api.token)

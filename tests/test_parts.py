@@ -117,3 +117,20 @@ def test_me_accepts_both_shapes(monkeypatch, answer):
     api = Instagram("tok")
     monkeypatch.setattr(api, "_call", lambda *a, **k: answer)
     assert api.me()["username"] == "b"
+
+
+@pytest.mark.parametrize("token,host,account", [("IGtok", "graph.instagram.com", "me"), ("EAtok", "graph.facebook.com", "77")])
+def test_both_token_kinds(monkeypatch, token, host, account):
+    import io
+    import urllib.request
+    seen = []
+
+    def fake(req, timeout):
+        seen.append(req.full_url)
+        return io.BytesIO(json.dumps({"data": [{"id": "77", "username": "bot"}]}).encode())
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    api = Instagram(token)
+    api.send("5", "hi")
+    assert api.me()["username"] == "bot"
+    assert all(u.startswith(f"https://{host}/") for u in seen)
+    assert any(f"/{account}/messages" in u for u in seen)

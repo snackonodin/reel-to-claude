@@ -8,7 +8,8 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 
-BASE = "https://graph.instagram.com"
+BASE = "https://graph.instagram.com"              # tokens from "Instagram login" (IG...)
+UNIFIED = "https://graph.facebook.com"            # tokens from "Unified login" (EA...)
 VERSION = "v27.0"
 MAX_TEXT = 1000                      # bytes, set by Instagram
 FIELDS = ("id,created_time,from,to,message,attachments,shares,is_unsupported",
@@ -33,10 +34,24 @@ class Instagram:
     def __init__(self, token: str):
         self.token = token
         self._fields = 0
+        self._account = ""
+
+    @property
+    def unified(self) -> bool:
+        return self.token.startswith("EA")
+
+    @property
+    def account(self) -> str:
+        """The bot in URLs. With Unified login "me" is a system user, so the account's own ID is needed."""
+        if not self.unified:
+            return "me"
+        if not self._account:
+            self._account = str(self.me()["id"])
+        return self._account
 
     def _call(self, path: str, params: dict | None = None, body: dict | None = None) -> dict:
         query = urllib.parse.urlencode({**(params or {}), "access_token": self.token})
-        req = urllib.request.Request(f"{BASE}/{path}?{query}", method="POST" if body else "GET",
+        req = urllib.request.Request(f"{UNIFIED if self.unified else BASE}/{path}?{query}", method="POST" if body else "GET",
                                      data=json.dumps(body).encode() if body else None,
                                      headers={"Content-Type": "application/json"} if body else {})
         try:
@@ -52,12 +67,17 @@ class Instagram:
             raise ApiError(0, 0, "network problem") from None
 
     def me(self) -> dict:
+        if self.unified:
+            found = self._call(f"{VERSION}/me/assigned_instagram_accounts", {"fields": "id,username"}).get("data", [])
+            if len(found) != 1:
+                raise ApiError(0, 0, f"this token covers {len(found)} Instagram accounts, but it should cover only the bot")
+            return found[0]
         d = self._call(f"{VERSION}/me", {"fields": "user_id,username"})
         return d["data"][0] if d.get("data") else d          # Meta's docs show a list, so accept both shapes
 
     def conversations(self, user_id: str = "") -> list[str]:
         params = {"platform": "instagram", **({"user_id": user_id} if user_id else {})}
-        return [c["id"] for c in self._call(f"{VERSION}/me/conversations", params).get("data", [])]
+        return [c["id"] for c in self._call(f"{VERSION}/{self.account}/conversations", params).get("data", [])]
 
     def message_ids(self, conversation: str) -> list[str]:
         """Newest first. Only the latest 20 can be opened, so older ones are not worth listing."""
@@ -76,7 +96,7 @@ class Instagram:
                 raise
 
     def send(self, user_id: str, text: str) -> None:
-        self._call(f"{VERSION}/me/messages", body={"recipient": {"id": user_id}, "message": {"text": text}})
+        self._call(f"{VERSION}/{self.account}/messages", body={"recipient": {"id": user_id}, "message": {"text": text}})
 
     def refresh(self) -> str:
         return self._call("refresh_access_token", {"grant_type": "ig_refresh_token"})["access_token"]
