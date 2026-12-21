@@ -153,7 +153,13 @@ def cmd_service(args) -> int:
         PLIST.parent.mkdir(parents=True, exist_ok=True)
         PLIST.write_bytes(plistlib.dumps(service_plist()))
         subprocess.run(["launchctl", "bootout", f"{domain}/{LABEL}"], capture_output=True)
-        return subprocess.run(["launchctl", "bootstrap", domain, str(PLIST)]).returncode
+        for _ in range(20):                          # the old copy needs a moment to close its tunnel
+            r = subprocess.run(["launchctl", "bootstrap", domain, str(PLIST)], capture_output=True, text=True)
+            if r.returncode == 0:
+                print("Started.")
+                return 0
+            time.sleep(1)
+        raise UserError(f"macOS couldn't start it: {r.stderr.strip()}")
     if args.action == "stop":
         PLIST.unlink(missing_ok=True)
         return subprocess.run(["launchctl", "bootout", f"{domain}/{LABEL}"]).returncode
