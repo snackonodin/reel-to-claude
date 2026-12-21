@@ -1,0 +1,218 @@
+"""Check the DMs, work through the queue one job at a time, reply to the owner only."""
+from __future__ import annotations
+
+import fcntl
+import json
+import logging
+import shutil
+import time
+from datetime import datetime
+
+from . import brain, media, notes
+from .config import Config, RetryLater, UserError, set_value
+from .instagram import ApiError, Instagram, created, split_text, urls_in
+from .store import Store
+
+log = logging.getLogger("reel-to-claude")
+POLL = 30
+MAX_ATTEMPTS = 4
+REPLY_WINDOW = 23.5 * 3600           # Instagram closes the window 24 hours after the owner's message
+KEEP_FRAMES = 7 * 86400
+ACK = "\U0001F916 Got it, watching this reel now."
+UNSUPPORTED = ("Instagram didn't let me see that one. On the reel, tap Share, then Copy link, "
+               "and paste the link here as a message.")
+NO_REEL = "Send me a reel first, then ask me anything about it."
+
+
+class Bot:
+    def __init__(self, cfg: Config, api, store: Store):
+        self.cfg, self.api, self.store = cfg, api, store
+
+    # ---- reading DMs
+
+    def poll(self) -> None:
+        first_run = not self.store.get("started")
+        fresh = []
+        for conv in self.api.conversations(self.cfg.owner_id):
+            for mid in self.api.message_ids(conv):
+                if not self.store.is_seen(mid):
+                    fresh.append(mid)
+        for mid in reversed(fresh):                  # oldest first
+            if first_run:
+                self.store.mark_seen(mid)            # don't answer old chats on day one
+            else:
+                self.receive(mid, self.api.message(mid))
+        if first_run:
+            self.store.put("started", time.time())
+
+    def receive(self, mid: str, m: dict) -> None:
+        if str((m.get("from") or {}).get("id", "")) != self.cfg.owner_id:
+            self.store.mark_seen(mid)                # strangers, and the bot's own messages
+            return
+        text, when = (m.get("message") or "").strip(), created(m)
+        links = urls_in(m.get("attachments")) + urls_in(m.get("shares"))
+        url = next(filter(None, map(media.reel_url, [text, *links])), None) or next(filter(media.is_cdn_url, links), None)
+        if url:
+            question = " ".join(w for w in text.split() if not w.startswith("https://"))
+            if self.store.add(mid, "reel", when, url, question):
+                self.say(when, ACK)
+        elif "https://" in text and not links:
+            self.store.mark_seen(mid)
+            self.say(when, "I can only read Instagram reel links.")
+        elif text:
+            waiting = self.store.waiting_reel()
+            if waiting:                              # question typed right after sharing the reel
+                self.store.update(waiting["id"], question=f"{waiting['question']} {text}".strip())
+                self.store.mark_seen(mid)
+            else:
+                self.store.add(mid, "ask", when, question=text)
+        else:
+            log.info("message with nothing readable: fields %s", sorted(m))
+            self.store.mark_seen(mid)
+            if m.get("is_unsupported") or links or m.get("attachments") or m.get("shares"):
+                self.say(when, UNSUPPORTED)
+
+    def say(self, when: float, text: str) -> None:
+        """Best-effort notice. Real answers go through the outbox instead."""
+        if time.time() - when < REPLY_WINDOW:
+            try:
+                self.api.send(self.cfg.owner_id, text)
+            except ApiError as e:
+                log.warning("notice not sent: %s", e)
+
+    # ---- working through the queue
+
+    def work(self) -> bool:
+        """Do one job. False if there was nothing to do."""
+        job = self.store.next_job()
+        if not job:
+            return False
+        try:
+            if job["state"] != "answered":
+                self.answer(job)
+                job = self.store.db.execute("SELECT * FROM jobs WHERE id=?", (job["id"],)).fetchone()
+            self.deliver(job)
+        except RetryLater as e:
+            self.later(job, e)
+        except UserError as e:
+            log.info("job %s failed: %s", job["id"], e)
+            self.store.update(job["id"], state="answered", outbox=[str(e)], error=str(e))
+        except ApiError as e:
+            if e.bad_token:
+                raise
+            self.later(job, RetryLater(str(e), time.time() + 60))
+        except Exception:
+            log.exception("job %s broke", job["id"])
+            self.later(job, RetryLater("unexpected error", time.time() + 60))
+        return True
+
+    def later(self, job, e: RetryLater) -> None:
+        log.info("job %s will retry: %s", job["id"], e)
+        attempts = job["attempts"] + (0 if e.notice else 1)      # waiting for a known limit isn't a failure
+        if attempts >= MAX_ATTEMPTS:
+            if job["state"] == "answered":
+                self.store.update(job["id"], state="failed", error=str(e))
+            else:
+                self.store.update(job["id"], state="answered", error=str(e), next_try=0, attempts=0,
+                                  outbox=["Sorry, I tried a few times and couldn't finish this one. Please send it again later."])
+            return
+        self.store.update(job["id"], attempts=attempts, next_try=e.when, error=str(e))
+        if e.notice and not job["noticed"]:
+            self.store.update(job["id"], noticed=1)
+            self.say(job["created"], e.notice)
+
+    def answer(self, job) -> None:
+        today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        if self.store.answered_since(today.timestamp()) >= self.cfg.daily_limit:
+            raise RetryLater("daily limit", today.timestamp() + 86460, "That's the daily limit you set. I'll do this one tomorrow.")
+        if job["kind"] == "ask":
+            reel = self.store.reel_before(job["id"])
+            if not reel:
+                raise UserError(NO_REEL)
+            result, session = brain.follow_up(json.loads(reel["info"]), reel["summary"], job["question"],
+                                              self.cfg.work_dir / str(reel["id"]), reel["session"])
+            notes.add_follow_up(self.cfg.notes_dir, reel["slug"], job["question"], result["reply"])
+            self.store.update(reel["id"], session=session)
+            self.store.update(job["id"], state="answered", outbox=split_text(result["reply"]), attempts=0)
+            return
+        work = self.cfg.work_dir / str(job["id"])
+        if job["state"] == "new":
+            info = media.prepare(job["url"], work, self.cfg)
+            self.store.update(job["id"], state="ready", info=info)
+        else:
+            info = json.loads(job["info"])
+        question = self.store.db.execute("SELECT question FROM jobs WHERE id=?", (job["id"],)).fetchone()[0]
+        result, session = brain.first(info, question, work)
+        when = datetime.fromtimestamp(job["created"])
+        slug = notes.slug_for(result["title"], str(job["id"]), when)
+        notes.save(self.cfg.notes_dir, slug, info, result, question, when)
+        self.store.update(job["id"], state="answered", slug=slug, session=session, summary=result["summary"],
+                          outbox=split_text(result["reply"]), attempts=0)
+
+    def deliver(self, job) -> None:
+        parts = json.loads(job["outbox"])
+        for i in range(job["sent"], len(parts)):
+            if time.time() - job["created"] > REPLY_WINDOW:
+                self.store.update(job["id"], error="too late to reply; the note is saved")
+                break
+            if job["sending"] == i + 1 and self.already_sent(parts[i]):
+                self.store.update(job["id"], sent=i + 1)     # we stopped between sending and saving
+                continue
+            self.store.update(job["id"], sending=i + 1)
+            self.api.send(self.cfg.owner_id, parts[i])
+            self.store.update(job["id"], sent=i + 1)
+        self.store.update(job["id"], state="done")
+
+    def already_sent(self, text: str) -> bool:
+        for conv in self.api.conversations(self.cfg.owner_id):
+            for mid in self.api.message_ids(conv)[:6]:
+                m = self.api.message(mid)
+                if str((m.get("from") or {}).get("id", "")) != self.cfg.owner_id and (m.get("message") or "").strip() == text.strip():
+                    return True
+        return False
+
+    # ---- housekeeping
+
+    def housekeeping(self) -> None:
+        now = time.time()
+        if now - float(self.store.get("token_refreshed", "0")) > 7 * 86400:
+            try:
+                self.api.token = self.api.refresh()
+                set_value("IG_TOKEN", self.api.token)
+                self.store.put("token_refreshed", now)
+            except ApiError as e:                            # a token under 24 hours old can't be refreshed yet
+                log.warning("token not refreshed: %s", e)
+                self.store.put("token_refreshed", now - 6 * 86400)
+        if self.cfg.work_dir.exists():
+            for d in self.cfg.work_dir.iterdir():
+                if d.is_dir() and now - d.stat().st_mtime > KEEP_FRAMES:
+                    shutil.rmtree(d, ignore_errors=True)
+
+
+def run(cfg: Config) -> None:
+    cfg.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock = open(cfg.state_dir / "lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise SystemExit("reel-to-claude is already running.")
+    bot = Bot(cfg, Instagram(cfg.ig_token), Store(cfg.state_dir / "queue.db"))
+    log.info("started")
+    last_care, wait = 0.0, POLL
+    while True:
+        try:
+            if time.time() - last_care > 6 * 3600:
+                bot.housekeeping()
+                last_care = time.time()
+            bot.poll()
+            while bot.work():
+                bot.poll()
+            wait = POLL
+        except ApiError as e:
+            log.warning("%s", e)
+            if e.bad_token:
+                log.error("The Instagram token no longer works. Make a new one and put it in the config file.")
+                wait = 3600
+            else:
+                wait = min(wait * 2, 600)
+        time.sleep(wait)

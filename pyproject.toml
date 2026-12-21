@@ -1,0 +1,21 @@
+[project]
+name = "reel-to-claude"
+version = "0.1.0"
+description = "DM a reel to your own bot account and get Claude's answer back, with notes your Claude Code sessions can search."
+requires-python = ">=3.10"
+license = "MIT"
+readme = "README.md"
+dependencies = []
+
+[project.scripts]
+reel-to-claude = "reel_to_claude.cli:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["reel_to_claude"]
+
+[tool.setuptools.package-data]
+reel_to_claude = ["prompt.txt", "reels_skill.md"]
