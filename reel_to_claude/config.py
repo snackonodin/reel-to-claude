@@ -15,6 +15,9 @@ TEMPLATE = """# reel-to-claude settings. Keep this file private.
 GROQ_API_KEY=
 IG_TOKEN=
 IG_OWNER_ID=
+# Needed for reels sent with the Share button. Both are in the Meta app, under App settings > Basic.
+META_APP_ID=
+META_APP_SECRET=
 # Most reels answered per day, and longest reel in seconds.
 DAILY_LIMIT=40
 MAX_SECONDS=600
@@ -67,6 +70,8 @@ class Config:
     groq_key: str = ""
     ig_token: str = ""
     owner_id: str = ""
+    app_id: str = ""
+    app_secret: str = ""
     daily_limit: int = 40
     max_seconds: int = 600
     notes_dir: Path = field(default_factory=lambda: HOME / "reels")
@@ -83,6 +88,8 @@ def load() -> Config:
         groq_key=v.get("GROQ_API_KEY") or read_env(WATCH_ENV).get("GROQ_API_KEY", ""),
         ig_token=v.get("IG_TOKEN", ""),
         owner_id=v.get("IG_OWNER_ID", ""),
+        app_id=v.get("META_APP_ID", ""),
+        app_secret=v.get("META_APP_SECRET", ""),
         daily_limit=int(v.get("DAILY_LIMIT") or 40),
         max_seconds=int(v.get("MAX_SECONDS") or 600),
     )

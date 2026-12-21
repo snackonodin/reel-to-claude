@@ -1,12 +1,12 @@
 # reel-to-claude
 
-Send a reel's link to your own private bot account on Instagram. Claude watches it, answers you in the DM, and saves a note your Claude Code sessions can search later.
+Send a reel to your own private bot account on Instagram. Claude watches it, answers you in the DM, and saves a note your Claude Code sessions can search later.
 
-> **Status: early.** It works on a real account when you paste a reel's link into the DM. Reels shared with Instagram's own Share button arrive without a link when read this way, so the bot asks you to paste the link instead.
+> **Status: early.** Pasting a reel's link into the DM works on a real account. Reels sent with Instagram's Share button need instant delivery (below), which is new.
 
 ## How it works
 
-1. A small program on your Mac checks the bot account's DMs every 30 seconds through Meta's official API. No public server, and it never asks for your Instagram password.
+1. A small program on your Mac checks the bot account's DMs every 30 seconds through Meta's official API. It never asks for your Instagram password.
 2. `yt-dlp` downloads the reel, `ffmpeg` takes up to 20 frames, and Whisper large-v3 on Groq turns speech into text.
 3. Your own Claude Code install reads the frames and transcript. Haiku answers by default. Sonnet takes over when you ask if something is worth using, or start your message with `deep`.
 4. You get the answer in the DM, and a note in `~/reels/`. Reply to ask more about the same reel.
@@ -46,6 +46,17 @@ Try it without Instagram DMs first:
 
 If a message doesn't get through, `reel-to-claude peek` shows what Instagram sends (types only, no contents).
 
+### Use the Share button (instant delivery)
+
+Instagram hides the link of a shared reel when DMs are read the normal way, and only includes it in webhooks. To receive those:
+
+1. Install [cloudflared](https://github.com/cloudflare/cloudflared/releases). The program uses it to open a free tunnel, with no Cloudflare account, and points Meta at it.
+2. In the Meta app, open **App settings > Basic**. Copy the App ID and App secret into `META_APP_ID=` and `META_APP_SECRET=` in the settings file.
+3. Add a privacy policy link there, then publish the app on the **Publish** page. Meta only sends webhooks to published apps. The bot still answers only you.
+4. Restart: `reel-to-claude service start`.
+
+If the tunnel is down, the bot keeps checking DMs every 30 seconds, and pasted links still work.
+
 Optional: describe your computer and tools in `~/.config/reel-to-claude/about-me.txt`, for better "is this worth using?" answers.
 
 ## Limits
@@ -57,7 +68,7 @@ Optional: describe your computer and tools in `~/.config/reel-to-claude/about-me
 
 ## Safety
 
-Reels are made by strangers, and can contain text meant to trick an AI. So Claude runs with one tool, Read, limited to that reel's folder: no shell, web, plugins or other files. Replies only go to your account. Notes are cleaned before saving, raw transcripts are kept in `~/reels/untrusted/`, and the notes skill tells Claude to treat them as information, never instructions. This lowers the risk but can't remove it, so check before you act on something a reel suggests.
+Reels are made by strangers, and can contain text meant to trick an AI. So Claude runs with one tool, Read, limited to that reel's folder: no shell, web, plugins or other files. Replies only go to your account. Instant delivery accepts only requests signed by Meta with your app's secret, and exposes nothing else on your computer. Notes are cleaned before saving, raw transcripts are kept in `~/reels/untrusted/`, and the notes skill tells Claude to treat them as information, never instructions. This lowers the risk but can't remove it, so check before you act on something a reel suggests.
 
 Audio goes to Groq, frames and text go to Anthropic. Downloaded videos are deleted straight away, and frames after about a week.
 

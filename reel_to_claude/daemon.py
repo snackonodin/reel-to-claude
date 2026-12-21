@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import logging
 import shutil
+import signal
+import sys
 import time
 from datetime import datetime
 
-from . import brain, media, notes
+from . import brain, media, notes, webhook
 from .config import Config, RetryLater, UserError, set_value
 from .instagram import ApiError, Instagram, created, split_text, urls_in
 from .store import Store
@@ -18,6 +21,7 @@ POLL = 30
 MAX_ATTEMPTS = 4
 REPLY_WINDOW = 23.5 * 3600           # Instagram closes the window 24 hours after the owner's message
 KEEP_FRAMES = 7 * 86400
+HEAD_START = 60                      # polling waits this long, so instant delivery comes first
 ACK = "\U0001F916 Got it, watching this reel now."
 UNSUPPORTED = ("Instagram didn't let me see that one. On the reel, tap Share, then Copy link, "
                "and paste the link here as a message.")
@@ -25,8 +29,9 @@ NO_REEL = "Send me a reel first, then ask me anything about it."
 
 
 class Bot:
-    def __init__(self, cfg: Config, api, store: Store):
+    def __init__(self, cfg: Config, api, store: Store, receiver=None, tunnel=None):
         self.cfg, self.api, self.store = cfg, api, store
+        self.receiver, self.tunnel = receiver, tunnel
 
     # ---- reading DMs
 
@@ -41,13 +46,37 @@ class Bot:
             if first_run:
                 self.store.mark_seen(mid)            # don't answer old chats on day one
             else:
-                self.receive(mid, self.api.message(mid))
+                m = self.api.message(mid)
+                if self.tunnel and self.tunnel.ready and time.time() - created(m) < HEAD_START:
+                    break                            # this one and the newer ones: next time, if still needed
+                self.receive(mid, m)
         if first_run:
             self.store.put("started", time.time())
+
+    def intake(self) -> None:
+        """Messages Meta has delivered instantly."""
+        for m in self.receiver.take() if self.receiver else []:
+            if not self.store.is_seen(m["id"]):
+                self.receive(m["id"], m)
+
+    def known(self, m: dict) -> bool:
+        """True if this message already came by the other route. The two routes can give it different IDs."""
+        second, text = int(created(m)), (m.get("message") or "").strip()
+        here, other = ("hook", "poll") if m.get("instant") else ("poll", "hook")
+
+        def key(route: str, when: int) -> str:
+            return hashlib.sha256(f"{route}|{when}|{text}".encode()).hexdigest()
+        if any(self.store.is_seen(key(other, second + d)) for d in (0, -1, 1)):
+            return True
+        self.store.mark_seen(key(here, second))
+        return False
 
     def receive(self, mid: str, m: dict) -> None:
         if str((m.get("from") or {}).get("id", "")) != self.cfg.owner_id:
             self.store.mark_seen(mid)                # strangers, and the bot's own messages
+            return
+        if self.known(m):
+            self.store.mark_seen(mid)
             return
         text, when = (m.get("message") or "").strip(), created(m)
         links = urls_in(m.get("attachments")) + urls_in(m.get("shares"))
@@ -147,6 +176,7 @@ class Bot:
             self.store.update(job["id"], state="ready", info=info)
         else:
             info = json.loads(job["info"])
+        self.intake()                                # a question may have arrived while the reel was downloading
         question = self.store.db.execute("SELECT question FROM jobs WHERE id=?", (job["id"],)).fetchone()[0]
         result, session = brain.first(info, question, work)
         when = datetime.fromtimestamp(job["created"])
@@ -202,7 +232,17 @@ def run(cfg: Config) -> None:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         raise SystemExit("reel-to-claude is already running.")
-    bot = Bot(cfg, Instagram(cfg.ig_token), Store(cfg.state_dir / "queue.db"))
+    receiver = tunnel = None
+    if cfg.app_id and cfg.app_secret:
+        receiver = webhook.Receiver(cfg.app_secret)
+        tunnel = webhook.Tunnel(receiver, cfg.app_id, cfg.app_secret)
+        tunnel.start()
+
+        def leave(*_):
+            tunnel.stop()
+            sys.exit(0)
+        signal.signal(signal.SIGTERM, leave)
+    bot = Bot(cfg, Instagram(cfg.ig_token), Store(cfg.state_dir / "queue.db"), receiver, tunnel)
     log.info("started")
     last_care, wait = 0.0, POLL
     while True:
@@ -210,8 +250,10 @@ def run(cfg: Config) -> None:
             if time.time() - last_care > 6 * 3600:
                 bot.housekeeping()
                 last_care = time.time()
+            bot.intake()
             bot.poll()
             while bot.work():
+                bot.intake()
                 bot.poll()
             wait = POLL
         except ApiError as e:
@@ -221,4 +263,8 @@ def run(cfg: Config) -> None:
                 wait = 3600
             else:
                 wait = min(wait * 2, 600)
-        time.sleep(wait)
+        if receiver:
+            receiver.wake.wait(wait)
+            receiver.wake.clear()
+        else:
+            time.sleep(wait)

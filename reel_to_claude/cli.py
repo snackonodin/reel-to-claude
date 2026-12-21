@@ -50,6 +50,8 @@ def cmd_check(args) -> int:
         except ApiError as e:
             line(False, str(e))
     line(bool(cfg.owner_id), "owner (run: reel-to-claude pair)")
+    instant = bool(cfg.app_id and cfg.app_secret and shutil.which("cloudflared"))
+    line(instant, "instant delivery, for the Share button (needs META_APP_ID, META_APP_SECRET and cloudflared)", required=False)
     return 0 if ok else 1
 
 
@@ -134,7 +136,7 @@ def cmd_run(args) -> int:
 
 
 def service_plist() -> dict:
-    tools = {str(Path(p).parent) for p in map(shutil.which, ("claude", "yt-dlp", "ffmpeg", "ffprobe")) if p}
+    tools = {str(Path(p).parent) for p in map(shutil.which, ("claude", "yt-dlp", "ffmpeg", "ffprobe", "cloudflared")) if p}
     return {"Label": LABEL, "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 30,
             "ProgramArguments": ["/usr/bin/caffeinate", "-i", sys.executable, "-m", "reel_to_claude.cli", "run"],
             "EnvironmentVariables": {"PATH": ":".join(sorted(tools) + ["/usr/bin", "/bin"]), "LANG": "en_US.UTF-8"},
