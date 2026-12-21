@@ -2,7 +2,7 @@
 
 Send a reel to your own private bot account on Instagram. Claude watches it, answers you in the DM, and saves a note your Claude Code sessions can search later.
 
-> **Status: early.** Pasting a reel's link into the DM works on a real account. Reels sent with Instagram's Share button need instant delivery (below), which is new.
+> **Status: early.** Working on a real account since December 2026, both with Instagram's Share button and with pasted links.
 
 ## How it works
 
