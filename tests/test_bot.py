@@ -226,3 +226,82 @@ def test_same_link_again_before_the_answer_joins_it(bot):
     bot.api.dm(LINK + " is it free?")
     drain(bot)
     assert bot.asked == [("first", "is it free?")]
+
+
+# ---- reels from creators the owner adds by DM
+
+def feed_bot(bot, monkeypatch, reels, keep=True):
+    bot.api.reels = reels
+    bot.api.recent_reels = lambda name, count=10: [r for r in bot.api.reels if r.get("of", name) == name]
+    monkeypatch.setattr(brain, "on_topic", lambda info, topics, work: (keep, "coding" if keep else "cooking"))
+    return bot
+
+
+def reel(n, age=0, of="dev"):
+    when = datetime.fromtimestamp(time.time() - age, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+0000")
+    return {"id": str(n), "of": of, "permalink": f"https://www.instagram.com/reel/FEED{n:05d}/", "timestamp": when,
+            "media_product_type": "REELS"}
+
+
+def test_creator_commands(bot, monkeypatch):
+    feed_bot(bot, monkeypatch, [])
+    for text in ("add @dev", "list", "remove @dev", "remove @dev"):
+        bot.api.dm(text)
+    drain(bot)
+    assert bot.api.sent[0].startswith("Added @dev.") and bot.api.sent[1:] == ["Creators I check: @dev", "Removed @dev.",
+                                                                            "@dev wasn't on the list."]
+
+
+def test_creator_that_cant_be_seen(bot):
+    def hidden(name, count=10):
+        raise ApiError(400, 110, "not a business account")
+    bot.api.recent_reels = hidden
+    bot.api.dm("add @someone")
+    drain(bot)
+    assert "can't see @someone" in bot.api.sent[-1] and not bot.store.creators()
+
+
+def test_only_new_reels_once_no_dm_and_a_note(bot, monkeypatch):
+    feed_bot(bot, monkeypatch, [reel(1, age=3600)])               # posted before it was added: ignored
+    bot.store.add_creator("dev", time.time() - 60)
+    bot.api.reels.append(reel(2))
+    for _ in range(2):
+        bot.store.put("feed_checked", 0)
+        bot.feed()
+        drain(bot)
+    assert bot.api.sent == [] and bot.asked == [("first", daemon.FEED_QUESTION)]
+    assert len(list(bot.cfg.notes_dir.glob("2*.md"))) == 1
+    log = (bot.cfg.notes_dir / "FEED.md").read_text()
+    assert "kept: coding" in log and "FEED00002" in log and "FEED00001" not in log
+
+
+def test_off_topic_is_skipped_without_watching(bot, monkeypatch):
+    feed_bot(bot, monkeypatch, [reel(3)], keep=False)
+    bot.store.add_creator("dev", time.time() - 60)
+    bot.feed()
+    drain(bot)
+    assert bot.asked == [] and bot.api.sent == [] and not list(bot.cfg.notes_dir.glob("2*.md"))
+    assert "skipped: cooking" in (bot.cfg.notes_dir / "FEED.md").read_text()
+
+
+def test_daily_cap_and_reels_already_sent_by_the_owner(bot, monkeypatch):
+    bot.cfg.feed_daily = 2
+    feed_bot(bot, monkeypatch, [reel(n) for n in range(4, 9)])
+    bot.store.add_creator("dev", time.time() - 60)
+    bot.api.dm(media.reel_url(reel(4)["permalink"]))             # the owner sent this one already
+    drain(bot)
+    bot.feed()
+    kinds = [r["kind"] for r in bot.store.db.execute("SELECT kind FROM jobs")]
+    assert kinds == ["reel", "feed", "feed"]
+
+
+def test_a_question_after_a_creator_reel_is_about_the_owners_reel(bot, monkeypatch):
+    feed_bot(bot, monkeypatch, [])
+    bot.api.dm(LINK)
+    drain(bot)
+    bot.api.reels.append(reel(9))
+    bot.store.add_creator("dev", time.time() - 60)
+    bot.feed()
+    bot.api.dm("is it free?")
+    drain(bot)
+    assert bot.api.sent[-1] == "more:is it free?"

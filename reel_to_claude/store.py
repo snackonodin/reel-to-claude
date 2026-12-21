@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   summary TEXT NOT NULL DEFAULT '', outbox TEXT NOT NULL DEFAULT '[]', sent INTEGER NOT NULL DEFAULT 0,
   sending INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS creators (name TEXT PRIMARY KEY, since REAL NOT NULL);
 """
 
 
@@ -83,6 +84,18 @@ class Store:
         """The reel a follow-up is about: the latest one sent. None if that one failed, rather than guessing an older one."""
         row = self.db.execute("SELECT * FROM jobs WHERE kind='reel' AND id<? ORDER BY id DESC LIMIT 1", (job_id,)).fetchone()
         return row if row and row["slug"] else None
+
+    def creators(self) -> list[sqlite3.Row]:
+        return self.db.execute("SELECT * FROM creators ORDER BY name").fetchall()
+
+    def add_creator(self, name: str, since: float) -> None:
+        self.db.execute("INSERT OR IGNORE INTO creators VALUES(?,?)", (name, since))
+
+    def remove_creator(self, name: str) -> bool:
+        return self.db.execute("DELETE FROM creators WHERE name=?", (name,)).rowcount > 0
+
+    def has_url(self, url: str) -> bool:
+        return self.db.execute("SELECT 1 FROM jobs WHERE url=?", (url,)).fetchone() is not None
 
     def answered_since(self, when: float) -> int:
         return self.db.execute("SELECT COUNT(*) FROM jobs WHERE created>=? AND state IN ('answered','done')", (when,)).fetchone()[0]

@@ -38,7 +38,7 @@ Try it without Instagram DMs first:
 1. At [developers.facebook.com/apps](https://developers.facebook.com/apps), create an app with the use case **Manage messaging & content on Instagram**.
 2. Open that use case, then **API setup with Unified login**. Create a business portfolio when it asks. It doesn't need verifying for your own account.
 3. Under **Generate access tokens**, click **Add account** and invite the bot account as an **Instagram Tester**. As the bot, accept it at [Apps and websites](https://www.instagram.com/accounts/manage_access/) > **Tester invitations**. The bot account must be public.
-4. Under **Configure your app**, create the configuration. In **Facebook Login for Business > Configurations**, edit it to keep only `instagram_basic` and `instagram_manage_messages`.
+4. Under **Configure your app**, create the configuration. In **Facebook Login for Business > Configurations**, edit it to keep only `instagram_basic` and `instagram_manage_messages` (add `instagram_manage_insights` for reels from creators you choose).
 5. Click **Generate token** and paste it after `IG_TOKEN=` in `~/.config/reel-to-claude/config.env`. It's shown once and never expires, so never share this file.
 6. Run `reel-to-claude subscribe`. We needed this before Instagram allowed replies.
 7. From your main account, DM the bot "hi". Run `reel-to-claude pair` and choose your account. Everyone else is ignored.
@@ -56,6 +56,12 @@ Instagram hides the link of a shared reel when DMs are read the normal way, and 
 4. Restart: `reel-to-claude service start`.
 
 If the tunnel is down, the bot keeps checking DMs every 30 seconds, and pasted links still work.
+
+### Reels from creators you choose
+
+DM the bot `add @name`, `remove @name` or `list`. Every 3 hours it checks those creators for new reels, keeps only the ones about your topics, and saves notes without messaging you. A cheap Haiku check reads the transcript first, so off-topic reels are never watched. Set the topics with `FEED_TOPICS=` (default: programming, AI coding tools and UGC) and the daily maximum with `FEED_DAILY=` (default 5). Every reel checked is listed in `~/reels/FEED.md`.
+
+This uses Meta's business discovery, so it only works for public business or creator accounts, and needs `instagram_manage_insights` in the configuration from step 4. Instagram doesn't let apps read who an account follows, which is why creators are added by DM.
 
 Optional: describe your computer and tools in `~/.config/reel-to-claude/about-me.txt`, for better "is this worth using?" answers.
 

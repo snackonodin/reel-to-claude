@@ -21,6 +21,9 @@ META_APP_SECRET=
 # Most reels answered per day, and longest reel in seconds.
 DAILY_LIMIT=40
 MAX_SECONDS=600
+# Reels from creators you add by DM ("add @name"): most per day, and the topics to keep.
+FEED_DAILY=5
+FEED_TOPICS=
 """
 
 
@@ -74,6 +77,8 @@ class Config:
     app_secret: str = ""
     daily_limit: int = 40
     max_seconds: int = 600
+    feed_daily: int = 5
+    feed_topics: str = ""
     notes_dir: Path = field(default_factory=lambda: HOME / "reels")
     state_dir: Path = field(default_factory=lambda: HOME / ".local" / "state" / "reel-to-claude")
 
@@ -92,4 +97,6 @@ def load() -> Config:
         app_secret=v.get("META_APP_SECRET", ""),
         daily_limit=int(v.get("DAILY_LIMIT") or 40),
         max_seconds=int(v.get("MAX_SECONDS") or 600),
+        feed_daily=int(v.get("FEED_DAILY") or 5),
+        feed_topics=v.get("FEED_TOPICS", ""),
     )

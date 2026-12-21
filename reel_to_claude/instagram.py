@@ -98,6 +98,12 @@ class Instagram:
     def send(self, user_id: str, text: str) -> None:
         self._call(f"{VERSION}/{self.account}/messages", body={"recipient": {"id": user_id}, "message": {"text": text}})
 
+    def recent_reels(self, username: str, count: int = 10) -> list[dict]:
+        """A creator's latest reels. Works only for public business or creator accounts."""
+        fields = f"business_discovery.username({username}){{media.limit({count}){{id,permalink,media_product_type,timestamp}}}}"
+        media = self._call(f"{VERSION}/{self.account}", {"fields": fields})["business_discovery"].get("media", {})
+        return [m for m in media.get("data", []) if m.get("media_product_type") == "REELS" and m.get("permalink")]
+
     def subscribe(self) -> None:
         """Link the app to the account's messages. Without this, replies were refused as "outside of allowed window"."""
         self._call(f"{VERSION}/{self.account}/subscribed_apps", {"subscribed_fields": "messages"}, {"subscribed_fields": "messages"})

@@ -5,11 +5,12 @@ import fcntl
 import hashlib
 import json
 import logging
+import re
 import shutil
 import signal
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 
 from . import brain, media, notes, webhook
 from .config import Config, RetryLater, UserError, set_value
@@ -26,6 +27,10 @@ ACK = "\U0001F916 Got it, watching this reel now."
 UNSUPPORTED = ("Instagram didn't let me see that one. On the reel, tap Share, then Copy link, "
                "and paste the link here as a message.")
 NO_REEL = "Send me a reel first, then ask me anything about it."
+FEED_EVERY = 3 * 3600
+COMMAND = re.compile(r"^\s*(add|remove|follow|unfollow)\s+@?([A-Za-z0-9_.]{1,30})\s*$|^\s*(creators|list)\s*$", re.I)
+FEED_QUESTION = ("(Saved automatically from a creator the owner follows. Nobody asked a question: "
+                 "the reply is a short summary for the owner's notes.)")
 
 
 class Bot:
@@ -94,7 +99,9 @@ class Bot:
                 return None
             self.store.add(mid, "reel", when, url, question)
             return ACK
-        if "https://" in text and not links:
+        if COMMAND.match(text):
+            self.store.add(mid, "creator", when, question=text)
+        elif "https://" in text and not links:
             self.store.add(mid, "notice", when, outbox=["I can only read Instagram reel links."])
         elif text:
             self.ask(mid, when, text)
@@ -112,6 +119,53 @@ class Bot:
             self.store.mark_seen(mid)
         else:
             self.store.add(mid, "ask", when, question=question)
+
+    def feed(self) -> None:
+        """Queue new reels from the owner's creators: no DM for them, they go to the notes and the morning review."""
+        now = time.time()
+        if now - float(self.store.get("feed_checked", "0")) < FEED_EVERY or not self.store.creators():
+            return
+        self.store.put("feed_checked", now)
+        day = f"feed:{datetime.now():%Y-%m-%d}"
+        for c in self.store.creators():
+            try:
+                reels = self.api.recent_reels(c["name"])
+            except ApiError as e:
+                if e.bad_token:
+                    raise
+                log.warning("couldn't check %s: %s", c["name"], e)
+                continue
+            for r in sorted(reels, key=lambda r: r.get("timestamp", "")):
+                when, mid = created({"created_time": r.get("timestamp", "")}), f"feed:{r['id']}"
+                url = media.reel_url(r["permalink"])
+                if not url or when <= c["since"] or self.store.is_seen(mid) or self.store.has_url(url):
+                    continue
+                if int(self.store.get(day, "0")) >= self.cfg.feed_daily:
+                    return
+                with self.store.together():
+                    self.store.add(mid, "feed", when, url, question=c["name"])
+                    self.store.put(day, int(self.store.get(day, "0")) + 1)
+
+    def creator(self, job) -> list[str]:
+        m = COMMAND.match(job["question"])
+        if m[3]:
+            names = [c["name"] for c in self.store.creators()]
+            return [("Creators I check: " + ", ".join("@" + n for n in names)) if names else
+                    "No creators yet. Send \"add @name\" to add one."]
+        name = m[2].lower()
+        if m[1].lower() in ("remove", "unfollow"):
+            gone = self.store.remove_creator(name)
+            return [f"Removed @{name}." if gone else f"@{name} wasn't on the list."]
+        try:
+            self.api.recent_reels(name, 1)
+        except ApiError as e:
+            if e.bad_token or e.status in (0, 429) or e.status >= 500:
+                raise
+            return [f"I can't see @{name}'s reels. Instagram only shows them for public business or creator accounts."]
+        self.store.add_creator(name, time.time())
+        topics = self.cfg.feed_topics or brain.TOPICS.replace(";", ",")
+        return [f"Added @{name}. I'll check every few hours, keep only reels about {topics}, "
+                f"and put them in your morning review instead of messaging you."]
 
     def say(self, when: float, text: str) -> None:
         """Best-effort notice. Real answers go through the outbox instead."""
@@ -166,6 +220,9 @@ class Bot:
         today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
         if self.store.answered_since(today.timestamp()) >= self.cfg.daily_limit:
             raise RetryLater("daily limit", today.timestamp() + 86460, "That's the daily limit you set. I'll do this one tomorrow.")
+        if job["kind"] == "creator":
+            self.store.update(job["id"], state="answered", outbox=self.creator(job))
+            return
         if job["kind"] == "ask":
             reel = self.store.reel_before(job["id"])
             if not reel:
@@ -184,12 +241,29 @@ class Bot:
             info = json.loads(job["info"])
         self.intake()                                # a question may have arrived while the reel was downloading
         question = self.store.db.execute("SELECT question FROM jobs WHERE id=?", (job["id"],)).fetchone()[0]
+        if job["kind"] == "feed":
+            keep, topic = brain.on_topic(info, self.cfg.feed_topics, work)
+            self.feed_log(job, keep, topic)
+            if not keep:
+                shutil.rmtree(work, ignore_errors=True)
+                self.store.update(job["id"], state="done", error=f"skipped, about {topic}")
+                return
+            question = FEED_QUESTION
         result, session = brain.first(info, question, work)
         when = datetime.fromtimestamp(job["created"])
         slug = notes.slug_for(result["title"], str(job["id"]), when)
         notes.save(self.cfg.notes_dir, slug, info, result, question, when)
         self.store.update(job["id"], state="answered", slug=slug, session=session, summary=result["summary"],
-                          outbox=split_text(result["reply"]), attempts=0)
+                          outbox=[] if job["kind"] == "feed" else split_text(result["reply"]), attempts=0)
+
+    def feed_log(self, job, keep: bool, topic: str) -> None:
+        """One line per creator reel, kept or not, for the morning review."""
+        path = self.cfg.notes_dir / "FEED.md"
+        line = (f"- {datetime.now():%Y-%m-%d} @{job['question']} {'kept' if keep else 'skipped'}: "
+                f"{notes.clean(topic, 80)} ({job['url']})\n")
+        old = path.read_text(encoding="utf-8") if path.exists() else f"# Reels from your creators\n\n> {notes.MARK}\n\n"
+        if job["url"] not in old:
+            notes.write_private(path, old + line)
 
     def deliver(self, job) -> None:
         parts = json.loads(job["outbox"])
@@ -259,6 +333,7 @@ def run(cfg: Config) -> None:
                 last_care = time.time()
             bot.intake()
             bot.poll()
+            bot.feed()
             while bot.work():
                 bot.intake()
                 bot.poll()
