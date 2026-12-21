@@ -72,6 +72,9 @@ class Store:
         row = self.db.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 1").fetchone()
         return row if row and row["kind"] == "reel" and row["state"] in ("new", "ready") else None
 
+    def latest_reel(self) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM jobs WHERE kind='reel' ORDER BY id DESC LIMIT 1").fetchone()
+
     def reel_before(self, job_id: int) -> sqlite3.Row | None:
         """The reel a follow-up is about: the latest one sent. None if that one failed, rather than guessing an older one."""
         row = self.db.execute("SELECT * FROM jobs WHERE kind='reel' AND id<? ORDER BY id DESC LIMIT 1", (job_id,)).fetchone()

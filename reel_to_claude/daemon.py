@@ -53,24 +53,30 @@ class Bot:
         links = urls_in(m.get("attachments")) + urls_in(m.get("shares"))
         url = next(filter(None, map(media.reel_url, [text, *links])), None) or next(filter(media.is_cdn_url, links), None)
         if url:
-            question = " ".join(w for w in text.split() if not w.startswith("https://"))
-            if self.store.add(mid, "reel", when, url, question):
+            question = " ".join(w for w in text.split() if not w.startswith("https://")).lstrip(" ,.;:-")
+            last = self.store.latest_reel()
+            if question and last and last["url"] == url and (last["slug"] or last["state"] in ("new", "ready")):
+                self.ask(mid, when, question)            # same link again with a question: no need to watch it twice
+            elif self.store.add(mid, "reel", when, url, question):
                 self.say(when, ACK)
         elif "https://" in text and not links:
             self.store.mark_seen(mid)
             self.say(when, "I can only read Instagram reel links.")
         elif text:
-            waiting = self.store.waiting_reel()
-            if waiting:                              # question typed right after sharing the reel
-                self.store.update(waiting["id"], question=f"{waiting['question']} {text}".strip())
-                self.store.mark_seen(mid)
-            else:
-                self.store.add(mid, "ask", when, question=text)
+            self.ask(mid, when, text)
         else:
             log.info("message with nothing readable: fields %s", sorted(m))
             self.store.mark_seen(mid)
             if m.get("is_unsupported") or links or m.get("attachments") or m.get("shares"):
                 self.say(when, UNSUPPORTED)
+
+    def ask(self, mid: str, when: float, question: str) -> None:
+        waiting = self.store.waiting_reel()
+        if waiting:                                  # typed right after sharing the reel, before it was answered
+            self.store.update(waiting["id"], question=f"{waiting['question']} {question}".strip())
+            self.store.mark_seen(mid)
+        else:
+            self.store.add(mid, "ask", when, question=question)
 
     def say(self, when: float, text: str) -> None:
         """Best-effort notice. Real answers go through the outbox instead."""

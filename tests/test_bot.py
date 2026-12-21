@@ -211,3 +211,18 @@ def test_daily_limit(bot):
     bot.api.dm(LINK)
     drain(bot)
     assert "daily limit" in bot.api.sent[-1]
+
+
+def test_same_link_again_with_a_question_is_a_follow_up(bot):
+    bot.api.dm(LINK)
+    drain(bot)
+    bot.api.dm(LINK + " , how does this work?")
+    drain(bot)
+    assert bot.asked == [("first", ""), ("follow", "how does this work?")]
+
+
+def test_same_link_again_before_the_answer_joins_it(bot):
+    bot.api.dm(LINK)
+    bot.api.dm(LINK + " is it free?")
+    drain(bot)
+    assert bot.asked == [("first", "is it free?")]

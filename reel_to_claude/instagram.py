@@ -98,6 +98,10 @@ class Instagram:
     def send(self, user_id: str, text: str) -> None:
         self._call(f"{VERSION}/{self.account}/messages", body={"recipient": {"id": user_id}, "message": {"text": text}})
 
+    def subscribe(self) -> None:
+        """Link the app to the account's messages. Without this, replies were refused as "outside of allowed window"."""
+        self._call(f"{VERSION}/{self.account}/subscribed_apps", {"subscribed_fields": "messages"}, {"subscribed_fields": "messages"})
+
     def refresh(self) -> str:
         return self._call("refresh_access_token", {"grant_type": "ig_refresh_token"})["access_token"]
 

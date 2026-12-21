@@ -77,6 +77,12 @@ def cmd_pair(args) -> int:
     return 0
 
 
+def cmd_subscribe(args) -> int:
+    Instagram(config.load().ig_token).subscribe()
+    print("Done. Now send the bot a new message.")
+    return 0
+
+
 def cmd_peek(args) -> int:
     """Show the shape of the latest messages without their contents, to see how shared reels arrive."""
     cfg = config.load()
@@ -164,6 +170,7 @@ def main() -> None:
     for name, fn, text in (("setup", cmd_setup, "create the settings file and install the reels skill"),
                            ("check", cmd_check, "check tools, keys and the Instagram account"),
                            ("pair", cmd_pair, "choose the one account that may use the bot"),
+                           ("subscribe", cmd_subscribe, "link the app to the bot's messages, so it may reply"),
                            ("peek", cmd_peek, "show how recent DMs arrive (types only, no contents)"),
                            ("reel", cmd_reel, "try one reel link from the terminal"),
                            ("run", cmd_run, "run in this window"),

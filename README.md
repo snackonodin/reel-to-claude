@@ -1,8 +1,8 @@
 # reel-to-claude
 
-Share a reel to your own private bot account on Instagram. Claude watches it, answers you in the DM, and saves a note your Claude Code sessions can search later.
+Send a reel's link to your own private bot account on Instagram. Claude watches it, answers you in the DM, and saves a note your Claude Code sessions can search later.
 
-> **Status: early.** Reel processing works from the terminal. The Instagram DM part is tested against a fake Instagram only, not yet with a real account.
+> **Status: early.** It works on a real account when you paste a reel's link into the DM. Reels shared with Instagram's own Share button arrive without a link when read this way, so the bot asks you to paste the link instead.
 
 ## How it works
 
@@ -35,15 +35,16 @@ Try it without Instagram DMs first:
 
 ### Connect Instagram
 
-1. At [developers.facebook.com/apps](https://developers.facebook.com/apps), create an app of type **Business** and add **Instagram**.
-2. Open **Instagram > API setup with Instagram business login**, add the bot account, click **Generate token** and log in **as the bot account**. This token lasts 60 days, and the program renews it.
-3. Add your main account to the app as a tester, and accept the invitation inside Instagram.
-4. Paste the token after `IG_TOKEN=` in `~/.config/reel-to-claude/config.env`. Never share this file.
-5. From your main account, DM the bot "hi", and accept the request in the bot's inbox.
-6. Run `reel-to-claude pair` and choose your account. Everyone else is ignored.
-7. Run `reel-to-claude service start` to keep it running in the background.
+1. At [developers.facebook.com/apps](https://developers.facebook.com/apps), create an app with the use case **Manage messaging & content on Instagram**.
+2. Open that use case, then **API setup with Unified login**. Create a business portfolio when it asks. It doesn't need verifying for your own account.
+3. Under **Generate access tokens**, click **Add account** and invite the bot account as an **Instagram Tester**. As the bot, accept it at [Apps and websites](https://www.instagram.com/accounts/manage_access/) > **Tester invitations**. The bot account must be public.
+4. Under **Configure your app**, create the configuration. In **Facebook Login for Business > Configurations**, edit it to keep only `instagram_basic` and `instagram_manage_messages`.
+5. Click **Generate token** and paste it after `IG_TOKEN=` in `~/.config/reel-to-claude/config.env`. It's shown once and never expires, so never share this file.
+6. Run `reel-to-claude subscribe`. We needed this before Instagram allowed replies.
+7. From your main account, DM the bot "hi". Run `reel-to-claude pair` and choose your account. Everyone else is ignored.
+8. Run `reel-to-claude service start` to keep it running in the background, then send a reel's link.
 
-If shared reels don't arrive, `reel-to-claude peek` shows what Instagram sends (types only, no contents). Pasting the reel's link as a message is the fallback.
+If a message doesn't get through, `reel-to-claude peek` shows what Instagram sends (types only, no contents).
 
 Optional: describe your computer and tools in `~/.config/reel-to-claude/about-me.txt`, for better "is this worth using?" answers.
 
