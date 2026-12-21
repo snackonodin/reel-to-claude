@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 SCHEMA = """
@@ -44,19 +45,22 @@ class Store:
     def mark_seen(self, mid: str) -> None:
         self.db.execute("INSERT OR IGNORE INTO seen VALUES(?)", (mid,))
 
-    def add(self, mid: str, kind: str, created: float, url: str = "", question: str = "") -> bool:
-        """Record the message and its job together. False if it was already known."""
+    @contextmanager
+    def together(self):
+        """Save everything inside, or nothing if we stop half way."""
         self.db.execute("BEGIN IMMEDIATE")
         try:
-            new = self.db.execute("INSERT OR IGNORE INTO seen VALUES(?)", (mid,)).rowcount == 1
-            if new:
-                self.db.execute("INSERT INTO jobs(mid,kind,url,question,created) VALUES(?,?,?,?,?)",
-                                (mid, kind, url, question, created))
+            yield
             self.db.execute("COMMIT")
-            return new
         except BaseException:
             self.db.execute("ROLLBACK")
             raise
+
+    def add(self, mid: str, kind: str, created: float, url: str = "", question: str = "", outbox: list | None = None) -> None:
+        """Queue a job. With an outbox there is nothing to work out, only to send."""
+        self.mark_seen(mid)
+        self.db.execute("INSERT INTO jobs(mid,kind,url,question,created,state,outbox) VALUES(?,?,?,?,?,?,?)",
+                        (mid, kind, url, question, created, "answered" if outbox else "new", json.dumps(outbox or [])))
 
     def update(self, job_id: int, **values) -> None:
         values = {k: json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v for k, v in values.items()}

@@ -68,16 +68,21 @@ class Bot:
             return hashlib.sha256(f"{route}|{when}|{text}".encode()).hexdigest()
         if any(self.store.is_seen(key(other, second + d)) for d in (0, -1, 1)):
             return True
-        self.store.mark_seen(key(here, second))
+        if here == "hook" or not m.get("is_unsupported"):    # Meta may still deliver this one later, with its link
+            self.store.mark_seen(key(here, second))
         return False
 
     def receive(self, mid: str, m: dict) -> None:
-        if str((m.get("from") or {}).get("id", "")) != self.cfg.owner_id:
-            self.store.mark_seen(mid)                # strangers, and the bot's own messages
-            return
-        if self.known(m):
-            self.store.mark_seen(mid)
-            return
+        with self.store.together():                  # stopping half way must not lose the message
+            notice = self.sort(mid, m)
+        if notice:
+            self.say(created(m), notice)
+
+    def sort(self, mid: str, m: dict) -> str | None:
+        """Decide what a message is and queue it. Returns a quick notice to send, if any."""
+        if str((m.get("from") or {}).get("id", "")) != self.cfg.owner_id or self.known(m):
+            self.store.mark_seen(mid)                # strangers, the bot's own messages, and repeats
+            return None
         text, when = (m.get("message") or "").strip(), created(m)
         links = urls_in(m.get("attachments")) + urls_in(m.get("shares"))
         url = next(filter(None, map(media.reel_url, [text, *links])), None) or next(filter(media.is_cdn_url, links), None)
@@ -85,19 +90,20 @@ class Bot:
             question = " ".join(w for w in text.split() if not w.startswith("https://")).lstrip(" ,.;:-")
             last = self.store.latest_reel()
             if question and last and last["url"] == url and (last["slug"] or last["state"] in ("new", "ready")):
-                self.ask(mid, when, question)            # same link again with a question: no need to watch it twice
-            elif self.store.add(mid, "reel", when, url, question):
-                self.say(when, ACK)
-        elif "https://" in text and not links:
-            self.store.mark_seen(mid)
-            self.say(when, "I can only read Instagram reel links.")
+                self.ask(mid, when, question)        # same link again with a question: no need to watch it twice
+                return None
+            self.store.add(mid, "reel", when, url, question)
+            return ACK
+        if "https://" in text and not links:
+            self.store.add(mid, "notice", when, outbox=["I can only read Instagram reel links."])
         elif text:
             self.ask(mid, when, text)
+        elif m.get("is_unsupported") or links or m.get("attachments") or m.get("shares"):
+            self.store.add(mid, "notice", when, outbox=[UNSUPPORTED])
         else:
             log.info("message with nothing readable: fields %s", sorted(m))
             self.store.mark_seen(mid)
-            if m.get("is_unsupported") or links or m.get("attachments") or m.get("shares"):
-                self.say(when, UNSUPPORTED)
+        return None
 
     def ask(self, mid: str, when: float, question: str) -> None:
         waiting = self.store.waiting_reel()
@@ -191,7 +197,7 @@ class Bot:
             if time.time() - job["created"] > REPLY_WINDOW:
                 self.store.update(job["id"], error="too late to reply; the note is saved")
                 break
-            if job["sending"] == i + 1 and self.already_sent(parts[i]):
+            if job["sending"] == i + 1 and self.already_sent(parts[i], job["created"]):
                 self.store.update(job["id"], sent=i + 1)     # we stopped between sending and saving
                 continue
             self.store.update(job["id"], sending=i + 1)
@@ -199,11 +205,12 @@ class Bot:
             self.store.update(job["id"], sent=i + 1)
         self.store.update(job["id"], state="done")
 
-    def already_sent(self, text: str) -> bool:
+    def already_sent(self, text: str, since: float) -> bool:
         for conv in self.api.conversations(self.cfg.owner_id):
             for mid in self.api.message_ids(conv)[:6]:
                 m = self.api.message(mid)
-                if str((m.get("from") or {}).get("id", "")) != self.cfg.owner_id and (m.get("message") or "").strip() == text.strip():
+                if str((m.get("from") or {}).get("id", "")) != self.cfg.owner_id and (m.get("message") or "").strip() == text.strip() \
+                        and created(m) >= int(since):
                     return True
         return False
 
