@@ -8,3 +8,5 @@ build/
 config.env
 reels/
 .DS_Store
+states/
+*_TTrace_*
