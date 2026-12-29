@@ -13,7 +13,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import brain, config, daemon, media, notes
+from . import brain, config, daemon, media, notes, sorter
 from .config import CONFIG_FILE, HOME, RetryLater, UserError
 from .instagram import ApiError, Instagram
 from .store import Store
@@ -25,10 +25,12 @@ PLIST = HOME / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 def cmd_setup(args) -> int:
     if not CONFIG_FILE.exists():
         config.write_private(CONFIG_FILE, config.TEMPLATE)
-    skill = HOME / ".claude" / "skills" / "reels" / "SKILL.md"
-    skill.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(Path(__file__).with_name("reels_skill.md"), skill)
-    print(f"Settings file: {CONFIG_FILE}\nSkill installed: {skill}\nNow fill in the settings file, then run: reel-to-claude check")
+    skills = HOME / ".claude" / "skills"
+    for name, source in (("reels", "reels_skill.md"), ("reel-sorter", "sorter_skill.md")):
+        (skills / name).mkdir(parents=True, exist_ok=True)
+        text = Path(__file__).with_name(source).read_text(encoding="utf-8").replace("COMMAND", sorter.command())
+        (skills / name / "SKILL.md").write_text(text, encoding="utf-8")
+    print(f"Settings file: {CONFIG_FILE}\nSkills installed: reels and reel-sorter, in {skills}\nNow fill in the settings file, then run: reel-to-claude check")
     return 0
 
 
@@ -123,6 +125,38 @@ def cmd_reel(args) -> int:
     return 0
 
 
+def cmd_place(args) -> int:
+    s = sorter.Sorter(config.load().notes_dir)
+    if args.action == "add":
+        if not (args.name and args.where and args.about):
+            raise UserError("Use: place add <name> <folder or 'chat'> <what it is about>")
+        s.add_place(args.name, args.where, " ".join(args.about))
+    elif args.action == "remove":
+        s.remove_place(args.name or "")
+    print(s.show())
+    return 0
+
+
+def cmd_sort(args) -> int:
+    s = sorter.Sorter(config.load().notes_dir)
+    if args.action == "add":
+        if len(args.words) != 3:
+            raise UserError('Use: sort add "<place>" <note file name> "<idea>"')
+        idea = s.add(*args.words)
+        print(f"{idea['id']}. {'Already used' if idea.get('done') else 'Waiting'} in {idea['place']}: {s.file_for(idea['place'])}")
+        count = len(s.waiting(idea["place"]))
+        if count > sorter.FULL:
+            print(f"{idea['place']} now has {count} waiting, which is a lot. Ask the user which to drop.")
+    elif args.action == "done":
+        if len(args.words) != 1 or not args.words[0].isdigit():
+            raise UserError("Use: sort done <number>")
+        idea = s.done(int(args.words[0]))
+        print(f"Done: {idea['idea']} ({idea['place']})")
+    else:
+        print(s.show())
+    return 0
+
+
 def cmd_run(args) -> int:
     cfg = config.load()
     if not (cfg.ig_token and cfg.owner_id):
@@ -175,12 +209,14 @@ def cmd_service(args) -> int:
 def main() -> None:
     p = argparse.ArgumentParser(prog="reel-to-claude", description="Send reels to Claude by Instagram DM.")
     sub = p.add_subparsers(required=True)
-    for name, fn, text in (("setup", cmd_setup, "create the settings file and install the reels skill"),
+    for name, fn, text in (("setup", cmd_setup, "create the settings file and install the skills"),
                            ("check", cmd_check, "check tools, keys and the Instagram account"),
                            ("pair", cmd_pair, "choose the one account that may use the bot"),
                            ("subscribe", cmd_subscribe, "link the app to the bot's messages, so it may reply"),
                            ("peek", cmd_peek, "show how recent DMs arrive (types only, no contents)"),
                            ("reel", cmd_reel, "try one reel link from the terminal"),
+                           ("place", cmd_place, "projects and chats that reel ideas can go to: list, add or remove"),
+                           ("sort", cmd_sort, "put an approved reel idea in its place: list, add or done"),
                            ("run", cmd_run, "run in this window"),
                            ("service", cmd_service, "run in the background: start, stop or status")):
         s = sub.add_parser(name, help=text)
@@ -192,6 +228,14 @@ def main() -> None:
         elif name == "reel":
             s.add_argument("link")
             s.add_argument("question", nargs="*")
+        elif name == "place":
+            s.add_argument("action", nargs="?", default="list", choices=("list", "add", "remove"))
+            s.add_argument("name", nargs="?")
+            s.add_argument("where", nargs="?")
+            s.add_argument("about", nargs="*")
+        elif name == "sort":
+            s.add_argument("action", nargs="?", default="list", choices=("list", "add", "done"))
+            s.add_argument("words", nargs="*")
         elif name == "service":
             s.add_argument("action", choices=("start", "stop", "status"))
     args = p.parse_args()

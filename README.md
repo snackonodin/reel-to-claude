@@ -63,6 +63,21 @@ DM the bot `add @name`, `remove @name` or `list`. Every 3 hours it checks those 
 
 This uses Meta's business discovery, so it only works for public business or creator accounts, and needs `instagram_manage_insights` in the configuration from step 4. Instagram doesn't let apps read who an account follows, which is why creators are added by DM.
 
+### Sort ideas into your projects
+
+Notes only help if the right session sees them. The `reel-sorter` skill, installed by `setup`, takes the ideas you approve and puts each one where it belongs, as a short message.
+
+```
+reel-to-claude place add "My app" ~/projects/my-app "Android app in Kotlin"
+reel-to-claude place add "Video channel" chat "claude.ai project for Shorts"
+reel-to-claude sort add "My app" 2026-12-30-some-reel-64.md "Retry the upload when ..."
+reel-to-claude sort            # what is waiting, and where
+reel-to-claude sort done 3     # used or dropped
+```
+
+- **A project folder** gets them in Claude Code's own memory for that folder (`~/.claude/projects/.../memory/`), so new sessions there see one line saying ideas are waiting. Nothing is added to your repository.
+- **A claude.ai project or chat** gets a file in `~/reels/reports/`. Sync or upload that folder so the chat can read it.
+
 Optional: describe your computer and tools in `~/.config/reel-to-claude/about-me.txt`, for better "is this worth using?" answers.
 
 ## Limits

@@ -18,4 +18,4 @@ build-backend = "setuptools.build_meta"
 packages = ["reel_to_claude"]
 
 [tool.setuptools.package-data]
-reel_to_claude = ["prompt.txt", "reels_skill.md"]
+reel_to_claude = ["prompt.txt", "reels_skill.md", "sorter_skill.md"]
